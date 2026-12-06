@@ -245,19 +245,19 @@ def acq_tax(price_won, kind, fuel, commercial=False):
     """취득세 계산. price_won 은 VAT 포함 금액. 반환: (과세표준, 세액, 감면액, 감면명)"""
     basis = int(price_won / 1.1)
     use = "영업용" if commercial else "비영업용"
-    key = "경차" if (kind == "경차" and fuel not in ("전기", "수소")) else \
+    key = "경차" if (kind == "경차") else \
           ("승용" if kind in ("승용", "경차") else kind)
     rate = R.ACQ_RATES.get(key, R.ACQ_RATES["승용"])[use]
     tax = int(basis * rate / 10) * 10  # 10원 미만 절사
 
     # 감면 — 중복감면 배제(지방세특례제한법 제180조): 가장 유리한 하나만
     cands = []
-    if kind == "경차" and fuel not in ("전기", "수소"):
+    if kind == "경차":
         cands.append(("경차", min(tax, R.EXEMPTIONS["경차"]["limit"])))
-    if fuel in ("전기", "수소"):
-        cands.append(("전기·수소차", min(tax, R.EXEMPTIONS["전기차"]["limit"])))
-    if fuel == "하이브리드":
-        cands.append(("하이브리드", min(tax, R.EXEMPTIONS["하이브리드"]["limit"])))
+    if fuel == "수소" and kind == "화물":
+        cands.append(("수소 화물차", tax // 20 * 10))
+    elif fuel in ("전기", "수소"):
+        cands.append(("전기·수소차", min(tax, R.EXEMPTIONS[fuel + "차"]["limit"])))
     if cands:
         name, amt = max(cands, key=lambda x: x[1])
     else:
@@ -374,22 +374,27 @@ function carTax(cc, fuel, ages, commercial, kind){
   const base = halves[0][0]+halves[1][0], edu = halves[0][1]+halves[1][1];
   return {base, edu, total:base+edu, disc, halves};
 }
+function taxReduction(tax){
+  return tax <= 2000000 ? tax : Math.floor(tax*85/1000)*10;
+}
 function acqTax(price, kind, fuel, commercial, extra){
   const basis = Math.floor(price/1.1);
   const use = commercial ? "영업용" : "비영업용";
-  const isLight = kind==="경차" && fuel!=="전기" && fuel!=="수소";
+  const isLight = kind==="경차";
   const key = isLight ? "경차" : (kind==="경차" ? "승용" : (D.acq[kind] ? kind : "승용"));
   const rate = D.acq[key][use];
   const tax = Math.floor(basis*rate/10)*10;
   const cands = [];
   if(isLight) cands.push(["경차 면제", Math.min(tax, D.exempt["경차"])]);
-  if(fuel==="전기"||fuel==="수소") cands.push(["전기·수소차 감면", Math.min(tax, D.exempt["전기차"])]);
-  if(fuel==="하이브리드") cands.push(["하이브리드 감면", Math.min(tax, D.exempt["하이브리드"])]);
-  if(extra==="다자녀"){
-    const full = (kind==="승합"||kind==="화물") ? tax : Math.min(tax, D.exempt["다자녀"]);
-    cands.push(["다자녀 감면", full]);
+  if(fuel==="수소"&&kind==="화물") cands.push(["수소 화물차 감면", Math.floor(tax/20)*10]);
+  else if(fuel==="전기"||fuel==="수소") cands.push(["전기·수소차 감면", Math.min(tax, D.exempt[fuel+"차"])]);
+  if(extra==="다자녀"||extra==="다자녀2"){
+    const fullEligible = kind==="승합"||kind==="화물";
+    const half = Math.floor(tax/20)*10;
+    if(extra==="다자녀2") cands.push(["2자녀 감면", fullEligible ? half : Math.min(half, D.exempt["다자녀2"])]);
+    else cands.push(["3자녀 이상 감면", fullEligible ? taxReduction(tax) : Math.min(tax, D.exempt["다자녀"])]);
   }
-  if(extra==="장애인") cands.push(["장애인·국가유공자 면제", tax]);
+  if(extra==="장애인") cands.push(["장애인·국가유공자 감면", taxReduction(tax)]);
   let name="", amt=0;
   for(const c of cands){ if(c[1]>amt){ name=c[0]; amt=c[1]; } }
   return {basis, rate, tax, cut:amt, cutName:name, net:tax-amt};
@@ -449,6 +454,16 @@ function pickTrim(i){
   el("fuel").value = t.f;
   calc();
 }
+function prepayments(car){
+  const second = car.halves[1][0] + car.halves[1][1];
+  const secondHalfDays = D.prepayWindows.find(w => w[1] === 6)[2];
+  return D.prepayWindows.filter(w => w[1] < 6 || car.base > 100000)
+    .map(([label, month, days, period]) => {
+      const taxable = month < 6 ? car.total * days / D.yearDays : second * days / secondHalfDays;
+      const cut = Math.floor(taxable * D.prepay / 10) * 10;
+      return {label, month, days, period, cut, pay:(month < 6 ? car.total : second) - cut};
+    });
+}
 function calc(){
   S.cc = +el("cc").value||0;
   S.price = (+el("price").value||0)*10000;
@@ -476,11 +491,7 @@ function calc(){
   const fees = Object.values(D.fees).reduce((x,y)=>x+y,0);
   const c = carTax(S.cc, S.fuel, ages, S.commercial, S.kind);
 
-  // 연납
-  const pre = D.prepayWindows.map(w=>{
-    const cut = Math.floor(c.total * w[2]/D.yearDays * D.prepay / 10)*10;
-    return {label:w[0], days:w[2], period:w[3], pay:c.total-cut, cut};
-  });
+  const pre = prepayments(c);
 
   let html = `<div class="out">
     <h3>취득 단계</h3>
@@ -499,9 +510,8 @@ function calc(){
   if(S.extra==="장애인" && S.cc > 2000 && S.kind==="승용")
     html += `<div class="mini" style="color:var(--stop)">장애인·국가유공자 면제는 배기량 2,000cc 이하 승용차가 원칙입니다.
       2,000cc를 넘는 차는 승차정원 7~10인승이어야 대상이 됩니다. 요건을 확인하세요.</div>`;
-  if(S.extra==="다자녀" && S.kind==="승용")
-    html += `<div class="mini">6인승 이하 승용차는 140만원 한도, 7~10인승은 한도 없이 전액 면제입니다.
-      위 계산은 6인승 이하 기준입니다.</div>`;
+  if((S.extra==="다자녀"||S.extra==="다자녀2") && S.kind==="승용")
+    html += `<div class="mini">승용차 감면액은 6인승 이하 기준입니다. 7~10인승은 2자녀 가구 50%, 3자녀 이상 가구는 취득세 200만원 이하 면제·초과 시 85% 경감 대상입니다.</div>`;
   if(a.cut>0) html += `<div class="mini">감면은 중복 적용되지 않고 가장 유리한 하나만 적용됩니다 (지방세특례제한법 제180조).</div>`;
   html += `</div>`;
 
@@ -512,9 +522,9 @@ function calc(){
   html += `<div class="out" style="margin-top:14px">
     <h3>보유 단계 — 연간 자동차세</h3>
     <div class="row"><span>자동차세${ageTxt}</span><b>${won(c.base)}</b></div>`;
-  if(!S.commercial && !c.flatKind) html += `<div class="row"><span>지방교육세 30%</span><b>${won(c.edu)}</b></div>`;
+  if(c.edu > 0) html += `<div class="row"><span>지방교육세 30%</span><b>${won(c.edu)}</b></div>`;
   html += `<div class="row total"><span>연간 납부액</span><span>${won(c.total)}</span></div>
-    <div class="mini">6월(1기분) ${won(h1)} + 12월(2기분) ${won(h2)}</div>`;
+    <div class="mini">${c.base <= 100000 ? "6월에 연세액 한 번 부과" : `6월(1기분) ${won(h1)} + 12월(2기분) ${won(h2)}`}</div>`;
   if(!c.flatKind) html += `<div class="mini">기분마다 <b>A/2 − (A/2 × 5/100)(n−2)</b> 로 계산하고 각각 10원 미만을 절사합니다 (지방세법 제127조 제3항).</div>`;
   if(c.flatKind==="승합") html += `<div class="mini">승합자동차(11~15인승)는 배기량과 무관하게 정액으로 과세하고 지방교육세가 붙지 않습니다. 차령 경감도 없습니다.</div>`;
   if(c.flatKind==="화물") html += `<div class="mini">화물자동차는 적재량 기준 정액입니다. 위 금액은 1,000kg 이하 기준이며 지방교육세가 붙지 않습니다.</div>`;
@@ -524,12 +534,11 @@ function calc(){
   html += `<div class="out" style="margin-top:14px">
     <h3>연납 할인 (공제율 ${(D.prepay*100).toFixed(0)}%)</h3>`;
   pre.forEach(p=>{
-    html += `<div class="row"><span>${p.label} 연납 <small style="color:var(--muted)">${p.period} · ${p.days}일분</small></span>
+    html += `<div class="row"><span>${p.label} 연납${p.month >= 6 ? " (2기분)" : ""} <small style="color:var(--muted)">${p.period} · ${p.days}일분</small></span>
       <b>${won(p.pay)} <span class="neg">(−${won(p.cut)})</span></b></div>`;
   });
-  html += `<div class="mini">공제액 = 연세액 × (납부기한 다음날부터 12/31까지 일수 ÷ ${D.yearDays}) × ${(D.prepay*100).toFixed(0)}%.
-    1월 연납도 334일분이라 실질 할인은 약 2.74%입니다.</div>
-    <div class="mini">3·6·9월 연납액은 이미 도래한 기분의 납부 여부에 따라 지자체 산출과 다를 수 있습니다.</div></div>`;
+  html += `<div class="mini">1·3월은 연세액을 남은 일수로 나눈 세액의 5%, 6월은 2기분의 5%, 9월은 2기분의 92/184에 5%를 적용합니다.
+    자동차세 본세가 10만원 이하인 차량은 6월에 연세액이 한 번 부과되어 6·9월 연납 대상에서 제외됩니다.</div></div>`;
 
   el("result").innerHTML = html;
 }
@@ -607,7 +616,7 @@ def build_index():
   </div>
   <div class="card">
     <span class="badge">연납</span>
-    <p style="margin:8px 0 0">2026년 공제율은 3%이고, 남은 일수에만 적용돼 실질 할인은 <strong>약 2.74%</strong>입니다.
+    <p style="margin:8px 0 0">2026년 공제율은 5%입니다. 1월에 연납하면 2~12월분에 적용돼 연세액의 <strong>약 4.58%</strong>가 줄어듭니다.
     1·3·6·9월 신청분을 모두 보여 줍니다.</p>
   </div>
 </div>
@@ -691,6 +700,7 @@ def calc_form(embed=False):
   <div class="field" style="margin-bottom:6px">
     <label>추가 감면 (하나만 적용됩니다)</label>
     <div class="chips" id="extras">
+      <button data-v="다자녀2">18세 미만 자녀 2명</button>
       <button data-v="다자녀">18세 미만 자녀 3명 이상</button>
       <button data-v="장애인">장애인 · 국가유공자</button>
     </div>
@@ -778,7 +788,7 @@ def build_tool():
     <li>전기·수소차는 정액 10만원 + 교육세 = 연 13만원, 차령 경감 없음</li>
     <li>감면은 중복 적용되지 않고 가장 유리한 하나만 적용됩니다 (지방세특례제한법 제180조)</li>
     <li>공채는 1,600cc 미만 전국 면제, 즉시매도 손실률 {int(R.BOND_DISCOUNT*100)}% 기준</li>
-    <li>연납 공제액 = 연세액 × (납부기한 다음날~12/31 일수 ÷ 365) × {int(R.PREPAY_RATE*100)}%</li>
+    <li>연납 공제율은 {int(R.PREPAY_RATE*100)}%입니다. 1·3월은 연세액을 일할 계산하고, 6월은 2기분 전액, 9월은 2기분의 92/184를 공제 대상으로 삼습니다.</li>
   </ul>
 </div>
 
@@ -907,8 +917,8 @@ def build_car_pages():
 
 <h2>세금을 줄이는 방법</h2>
 <ul>
-<li>18세 미만 자녀가 3명 이상이면 <a href="{ROOT}/guide/multi-child-disabled.html">다자녀 감면</a>을 받을 수 있습니다. 7인승 이상이면 한도 없이 전액 면제입니다.</li>
-<li>1월에 <a href="{ROOT}/guide/prepayment-discount.html">자동차세를 연납</a>하면 약 2.74% 할인됩니다.</li>
+<li>18세 미만 자녀가 2명 이상이면 차종과 자녀 수에 따라 <a href="{ROOT}/guide/multi-child-disabled.html">다자녀 취득세 감면</a>을 받을 수 있습니다.</li>
+<li>1월에 <a href="{ROOT}/guide/prepayment-discount.html">자동차세를 연납</a>하면 약 4.58% 할인됩니다.</li>
 <li>중고로 살 때는 <a href="{ROOT}/guide/used-car-tax-base.html">시가표준액</a>과 실거래가 중 높은 쪽이 기준이 됩니다.</li>
 </ul>
 
