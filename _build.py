@@ -387,7 +387,10 @@ function acqTax(price, kind, fuel, commercial, extra){
   const cands = [];
   if(isLight) cands.push(["경차 면제", Math.min(tax, D.exempt["경차"])]);
   if(fuel==="수소"&&kind==="화물") cands.push(["수소 화물차 감면", Math.floor(tax/20)*10]);
-  else if(fuel==="전기"||fuel==="수소") cands.push(["전기·수소차 감면", Math.min(tax, D.exempt[fuel+"차"])]);
+  else if(fuel==="전기"||fuel==="수소"){
+    const lim = (fuel==="전기" && new Date() >= new Date(2027,0,1)) ? 900000 : D.exempt[fuel+"차"];
+    cands.push(["전기·수소차 감면", Math.min(tax, lim)]);
+  }
   if(extra==="다자녀"||extra==="다자녀2"){
     const fullEligible = kind==="승합"||kind==="화물";
     const half = Math.floor(tax/20)*10;
@@ -402,7 +405,7 @@ function acqTax(price, kind, fuel, commercial, extra){
 function bondCost(basis, cc, fuel, region, commercial, kind){
   if(commercial) return {buy:0, loss:0, note:"영업용 채권 기준은 지자체마다 달라 계산에서 제외했습니다"};
   if(fuel==="전기"||fuel==="수소")
-    return {buy:0, loss:0, note:"전기·수소차는 채권 매입이 250만원 한도로 면제됩니다 (2026.12.31까지)"};
+    return {buy:0, loss:0, note:"전기·수소차는 채권 매입이 250만원 한도로 면제됩니다 (2026.12.31까지 확인된 기준, 2027년은 등록 전 확인)"};
   if(kind==="경차") return {buy:0, loss:0, note:"경차는 전 지역에서 채권 매입이 면제됩니다"};
   if(kind==="승합"||kind==="화물")
     return {buy:0, loss:0, note:"승합·화물자동차 채권 기준은 지자체마다 달라 계산에서 제외했습니다"};
